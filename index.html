@@ -939,7 +939,7 @@
       var cells='';
       if(state.viewMode==="detail" && batchMode) cells+='<td class="left"></td>';
       var unitCnt=activeRows.length, unitTxt="个计划";
-      if(state.viewMode==="summary"){
+      if(state.viewMode==="summary" || filterMerge){
         var un={}; activeRows.forEach(function(r){ un[stripRepeatSuffix(String(r.note.name||"").trim())||"(未命名笔记)"]=1; });
         unitCnt=Object.keys(un).length; unitTxt="篇笔记";
       }
@@ -952,12 +952,15 @@
       tr.innerHTML=cells; tb.appendChild(tr);
     }
 
-    if(state.viewMode==="summary"){
-      // 按笔记汇总：只按笔记名本身合并；优化目标/投放版位/备注（地域）全部并入同一篇笔记
+    var filterMerge = state.viewMode==="detail" && activeGoalDims().length>0;
+    if(state.viewMode==="summary" || filterMerge){
+      // 汇总视图按笔记名合并；明细视图一旦筛选了目标维度，即按「同名笔记 + 当前目标列文本」合并给总数
       var groups={}, order=[];
       ordered.forEach(function(o){
-        var r=o.r, name=stripRepeatSuffix(String(r.note.name||"").trim())||"(未命名笔记)", key=name;
-        if(!groups[key]){ groups[key]={name:name,start:r.note.start,end:r.note.end,budget:0,actual:0,remain:0,plannedDaily:0,needDaily:0,plannedSoFar:0,archived:true,statuses:[],cnt:0,remainDays:0}; order.push(key); }
+        var r=o.r, name=stripRepeatSuffix(String(r.note.name||"").trim())||"(未命名笔记)";
+        var gtxt=goalText(r);
+        var key=state.viewMode==="summary" ? name : (name+"\u001f"+gtxt);
+        if(!groups[key]){ groups[key]={name:name,goalText:gtxt,start:r.note.start,end:r.note.end,budget:0,actual:0,remain:0,plannedDaily:0,needDaily:0,plannedSoFar:0,archived:true,statuses:[],cnt:0,remainDays:0}; order.push(key); }
         var g=groups[key];
         g.cnt++;
         g.budget+=r.budget; g.actual+=r.actualSoFar; g.remain+=r.remain;
@@ -980,8 +983,12 @@
         var gOver=g.remain< -100;
         var gStatus=g.archived?"已归档":(gOver?"已超支":(g.statuses.indexOf("需追赶")>=0?"需追赶":(g.statuses.indexOf("已超期")>=0?"已超期":(g.statuses.indexOf("未开始")>=0?"未开始":"正常"))));
         var gCls=g.archived?"st-idle":(gStatus==="需追赶"||gStatus==="已超支"?"st-warn":(gStatus==="已超期"||gStatus==="未开始"?"st-idle":"st-ok"));
-        tr.innerHTML=
-          '<td class="left"><div class="note-name" title="'+esc(g.name)+'">'+esc(g.name)+'</div></td>'+
+        var headCells = filterMerge
+          ? (batchMode?'<td class="left"></td>':'') +
+            '<td class="left"><div class="note-name" title="'+esc(g.name)+'">'+esc(g.name)+(g.archived?'<span class="arch-tag">已归档</span>':'')+'</div></td>'+
+            '<td class="left"><span class="goal-tag">'+esc(g.goalText||'—')+'</span></td>'
+          : '<td class="left"><div class="note-name" title="'+esc(g.name)+'">'+esc(g.name)+'</div></td>';
+        tr.innerHTML=headCells+
           '<td>'+esc(g.start.slice(5))+' ~ '+esc(g.end.slice(5))+'</td>'+
           '<td>'+money(g.budget)+'</td><td>'+money2(g.actual)+'</td><td>'+money2(g.remain)+'</td>'+
           '<td>'+progressCell(d)+'</td>'+
@@ -989,7 +996,7 @@
           '<td>'+needCell(d)+'</td>'+
           '<td>'+devCell(d)+'</td>'+
           '<td><span class="status '+gCls+'">'+gStatus+'</span></td>'+
-          '<td><span class="tip">已汇总</span></td>';
+          '<td><span class="tip">'+(filterMerge?('已合并 '+g.cnt+' 条'):'已汇总')+'</span></td>';
         tb.appendChild(tr);
       });
     } else {
@@ -1170,7 +1177,12 @@
     state.filters.forEach(function(f,idx){
       var vals=f.values||[];
       h+='<span class="filter-item"><select data-fi="'+idx+'" data-kind="field">';
-      FILTER_FIELDS.forEach(function(fd){ h+='<option value="'+fd[0]+'"'+(f.field===fd[0]?" selected":"")+'>'+fd[1]+'</option>'; });
+      var usedFields={};
+      state.filters.forEach(function(other,oi){ if(oi!==idx && other.field) usedFields[other.field]=1; });
+      FILTER_FIELDS.forEach(function(fd){
+        if(usedFields[fd[0]] && fd[0]!==f.field) return;
+        h+='<option value="'+fd[0]+'"'+(f.field===fd[0]?" selected":"")+'>'+fd[1]+'</option>';
+      });
       h+='</select>';
       if(f.field==="note"){
         h+='<input type="text" data-fi="'+idx+'" data-kind="text" value="'+esc(f.text||"")+'" placeholder="输入笔记名，可部分匹配">';
@@ -1837,15 +1849,17 @@
         return;
       }
       if(e.target.id==="filterAdd"){
-        var opts=filterOptions(), chosenField="", chosenVal="";
+        var opts=filterOptions(), chosenField="", chosenVal="", usedFields={};
+        state.filters.forEach(function(ff){ if(ff.field) usedFields[ff.field]=1; });
         FILTER_FIELDS.some(function(fd){
+          if(usedFields[fd[0]]) return false;
           if(fd[0]==="note"){ chosenField="note"; return true; }
           var used=usedValues(fd[0],-1);
           var v=(opts[fd[0]]||[]).filter(function(x){return !used[x];})[0];
           if(v){ chosenField=fd[0]; chosenVal=v; return true; }
           return false;
         });
-        if(!chosenField){ toast("当前项目暂无可筛选的数据"); return; }
+        if(!chosenField){ toast(Object.keys(usedFields).length>=FILTER_FIELDS.length?"所有筛选字段都已选用":"当前项目暂无可筛选的数据"); return; }
         state.filters.push(chosenField==="note"?{field:"note",text:""}:{field:chosenField,values:[chosenVal]});
         openMsel=chosenField==="note"?-1:state.filters.length-1;
       } else if(e.target.id==="filterClear"){ state.filters=[]; openMsel=-1; }
